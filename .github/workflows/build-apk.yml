@@ -196,7 +196,7 @@ jobs:
         run: |
           if [ -f icon.png ]; then
             mkdir -p assets
-            cp icon.png assets/icon-only.png
+            (convert icon.png -resize 1024x1024 assets/icon-only.png || magick icon.png -resize 1024x1024 assets/icon-only.png || cp icon.png assets/icon-only.png)
             npx --yes @capacitor/assets@3 generate --android \
               --iconBackgroundColor '#18181b' --iconBackgroundColorDark '#18181b' \
               || echo "Gagal membuat ikon, pakai ikon bawaan"
