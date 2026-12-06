@@ -194,15 +194,25 @@ jobs:
 
       - name: Pasang ikon kustom (opsional, taruh icon.png di root repo)
         run: |
-          if [ -f icon.png ]; then
-            mkdir -p assets
-            (convert icon.png -resize 1024x1024 assets/icon-only.png || magick icon.png -resize 1024x1024 assets/icon-only.png || cp icon.png assets/icon-only.png)
-            npx --yes @capacitor/assets@3 generate --android \
-              --iconBackgroundColor '#18181b' --iconBackgroundColorDark '#18181b' \
-              || echo "Gagal membuat ikon, pakai ikon bawaan"
-          else
-            echo "icon.png tidak ada, pakai ikon bawaan"
+          if [ ! -f icon.png ]; then
+            echo "::warning::icon.png tidak ditemukan di root repo, memakai ikon bawaan"
+            ls -la
+            exit 0
           fi
+          RES=android/app/src/main/res
+          BG=$(convert icon.png -background white -alpha remove -format '%[hex:p{3,3}]' info: | cut -c1-6)
+          echo "Warna latar ikon: #$BG"
+          for spec in "mdpi 48 108" "hdpi 72 162" "xhdpi 96 216" "xxhdpi 144 324" "xxxhdpi 192 432"; do
+            set -- $spec
+            mkdir -p $RES/mipmap-$1
+            convert icon.png -resize $2x$2! $RES/mipmap-$1/ic_launcher.png
+            convert icon.png -resize $2x$2! $RES/mipmap-$1/ic_launcher_round.png
+            convert icon.png -resize $3x$3! $RES/mipmap-$1/ic_launcher_foreground.png
+          done
+          mkdir -p $RES/values
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#%s</color>\n</resources>\n' "$BG" > $RES/values/ic_launcher_background.xml
+          echo "Ikon kustom terpasang:"
+          ls -la $RES/mipmap-xxxhdpi/
 
       - name: Atur izin, orientasi, dan plugin
         run: |
