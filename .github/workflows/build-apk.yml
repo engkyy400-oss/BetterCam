@@ -1,0 +1,283 @@
+name: Build APK BetterCam
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Siapkan project Capacitor
+        run: |
+          test -f index.html || { echo "index.html tidak ada di root repo"; exit 1; }
+          mkdir -p www plugin
+          cp index.html www/index.html
+
+          cat > package.json <<'EOF'
+          {
+            "name": "bettercam",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/core": "^6.2.0",
+              "@capacitor/android": "^6.2.0"
+            },
+            "devDependencies": {
+              "@capacitor/cli": "^6.2.0"
+            }
+          }
+          EOF
+
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.bettercam.app",
+            "appName": "BetterCam",
+            "webDir": "www",
+            "backgroundColor": "#18181b"
+          }
+          EOF
+
+          cat > plugin/MainActivity.java <<'EOF'
+          package com.bettercam.app;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onCreate(Bundle savedInstanceState) {
+              registerPlugin(GallerySaverPlugin.class);
+              super.onCreate(savedInstanceState);
+            }
+          }
+          EOF
+
+          cat > plugin/GallerySaverPlugin.java <<'EOF'
+          package com.bettercam.app;
+
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.net.Uri;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.OutputStream;
+          import java.util.HashMap;
+          import java.util.Map;
+          import java.util.UUID;
+
+          @CapacitorPlugin(name = "GallerySaver")
+          public class GallerySaverPlugin extends Plugin {
+
+            private static class Entry {
+              Uri uri;
+              OutputStream out;
+            }
+
+            private final Map<String, Entry> files = new HashMap<>();
+
+            @PluginMethod
+            public void begin(PluginCall call) {
+              String name = call.getString("name");
+              String mime = call.getString("mime");
+              if (name == null || mime == null) {
+                call.reject("name atau mime kosong");
+                return;
+              }
+              try {
+                boolean video = mime.startsWith("video/");
+                ContentResolver resolver = getContext().getContentResolver();
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                v.put(
+                  MediaStore.MediaColumns.RELATIVE_PATH,
+                  (video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES) + "/BetterCam"
+                );
+                v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                Uri base = video
+                  ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                  : MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                Uri uri = resolver.insert(base, v);
+                if (uri == null) {
+                  call.reject("gagal membuat file");
+                  return;
+                }
+                Entry e = new Entry();
+                e.uri = uri;
+                e.out = resolver.openOutputStream(uri);
+                if (e.out == null) {
+                  call.reject("gagal membuka file");
+                  return;
+                }
+                String id = UUID.randomUUID().toString();
+                synchronized (files) {
+                  files.put(id, e);
+                }
+                JSObject o = new JSObject();
+                o.put("id", id);
+                call.resolve(o);
+              } catch (Exception ex) {
+                call.reject(String.valueOf(ex.getMessage()));
+              }
+            }
+
+            @PluginMethod
+            public void append(PluginCall call) {
+              String id = call.getString("id");
+              String data = call.getString("data");
+              Entry e;
+              synchronized (files) {
+                e = files.get(id);
+              }
+              if (e == null || data == null) {
+                call.reject("id tidak dikenal");
+                return;
+              }
+              try {
+                e.out.write(Base64.decode(data, Base64.DEFAULT));
+                call.resolve();
+              } catch (Exception ex) {
+                call.reject(String.valueOf(ex.getMessage()));
+              }
+            }
+
+            @PluginMethod
+            public void finish(PluginCall call) {
+              String id = call.getString("id");
+              Entry e;
+              synchronized (files) {
+                e = files.remove(id);
+              }
+              if (e == null) {
+                call.reject("id tidak dikenal");
+                return;
+              }
+              try {
+                e.out.close();
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                getContext().getContentResolver().update(e.uri, v, null, null);
+                call.resolve();
+              } catch (Exception ex) {
+                call.reject(String.valueOf(ex.getMessage()));
+              }
+            }
+          }
+          EOF
+
+      - name: Pasang dependensi dan tambah platform Android
+        run: |
+          npm install
+          npx cap add android
+
+      - name: Pasang ikon kustom (opsional, taruh icon.png di root repo)
+        run: |
+          if [ ! -f icon.png ]; then
+            echo "::warning::icon.png tidak ditemukan di root repo, memakai ikon bawaan"
+            ls -la
+            exit 0
+          fi
+          RES=android/app/src/main/res
+          BG=$(convert icon.png -background white -alpha remove -format '%[hex:p{3,3}]' info: | cut -c1-6)
+          echo "Warna latar ikon: #$BG"
+          for spec in "mdpi 48 108" "hdpi 72 162" "xhdpi 96 216" "xxhdpi 144 324" "xxxhdpi 192 432"; do
+            set -- $spec
+            mkdir -p $RES/mipmap-$1
+            convert icon.png -resize $2x$2! $RES/mipmap-$1/ic_launcher.png
+            convert icon.png -resize $2x$2! $RES/mipmap-$1/ic_launcher_round.png
+            convert icon.png -resize $3x$3! $RES/mipmap-$1/ic_launcher_foreground.png
+          done
+          mkdir -p $RES/values
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#%s</color>\n</resources>\n' "$BG" > $RES/values/ic_launcher_background.xml
+          echo "Ikon kustom terpasang:"
+          ls -la $RES/mipmap-xxxhdpi/
+
+      - name: Atur izin, orientasi, dan plugin
+        run: |
+          python3 - <<'PY'
+          import re, shutil, os
+
+          man = 'android/app/src/main/AndroidManifest.xml'
+          m = open(man, encoding='utf-8').read()
+          perms = (
+              '    <uses-permission android:name="android.permission.CAMERA" />\n'
+              '    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n'
+              '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n'
+              '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
+          )
+          if 'android.permission.CAMERA' not in m:
+              m = m.replace('</manifest>', perms + '</manifest>')
+          if 'screenOrientation' not in m:
+              m = m.replace('android:name=".MainActivity"', 'android:name=".MainActivity"\n            android:screenOrientation="portrait"', 1)
+          open(man, 'w', encoding='utf-8').write(m)
+
+          vg = 'android/variables.gradle'
+          g = open(vg, encoding='utf-8').read()
+          g = re.sub(r'minSdkVersion\s*=\s*\d+', 'minSdkVersion = 29', g)
+          open(vg, 'w', encoding='utf-8').write(g)
+
+          dst = 'android/app/src/main/java/com/bettercam/app'
+          os.makedirs(dst, exist_ok=True)
+          for f in ('MainActivity.java', 'GallerySaverPlugin.java'):
+              shutil.copy('plugin/' + f, dst + '/' + f)
+
+          # splash bawaan Android/Capacitor: dibuat tak terlihat (BetterCam sudah punya splash sendiri) (tidak menggagalkan build kalau gagal)
+          try:
+              import glob
+              res = 'android/app/src/main/res'
+              for f in glob.glob(res + '/drawable*/splash.png'):
+                  os.remove(f)
+              os.makedirs(res + '/drawable', exist_ok=True)
+              open(res + '/drawable/splash.xml', 'w').write('<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle"><solid android:color="#18181b"/></shape>\n')
+              open(res + '/drawable/splash_icon.xml', 'w').write('<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle"><solid android:color="#00000000"/><size android:width="1dp" android:height="1dp"/></shape>\n')
+              st = res + '/values/styles.xml'
+              t = open(st, encoding='utf-8').read()
+              k = '<style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">'
+              if 'windowSplashScreenBackground' not in t and k in t:
+                  t = t.replace(k, k + '\n        <item name="windowSplashScreenBackground">#18181b</item>\n        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>\n        <item name="windowSplashScreenAnimationDuration">0</item>', 1)
+                  open(st, 'w', encoding='utf-8').write(t)
+          except Exception as e:
+              print('patch splash dilewati:', e)
+          print('patch selesai')
+          PY
+          npx cap sync android
+
+      - name: Build APK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BetterCam-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: BetterCam build ${{ github.run_number }}
+          files: android/app/build/outputs/apk/debug/app-debug.apk
